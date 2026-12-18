@@ -1,5 +1,6 @@
 #include <sys/types.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdint>
@@ -8,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -51,6 +53,22 @@ ABSL_FLAG(
   "If not present, it must be provided via PRJXRAY_DB_PATH.");
 
 ABSL_FLAG(std::string, part, "", "FPGA part name, e.g. \"xc7a35tcsg324-1\".");
+
+// The same names and meanings as the reference implementation's
+// xc7frames2bit flags.
+ABSL_FLAG(int, spi_buswidth, 0,
+          "SPI flash bus width the device switches to after reading the start "
+          "of the bitstream: 1, 2 or 4, like Vivado's "
+          "BITSTREAM.CONFIG.SPI_BUSWIDTH. 0 (the default) adds no packets for "
+          "it, as Vivado does when the property is not set.");
+ABSL_FLAG(bool, spi_32bit_addr, false,
+          "Read the SPI flash with 32-bit addresses, like Vivado's "
+          "BITSTREAM.CONFIG.SPI_32BIT_ADDR. Without --spi_buswidth the bus "
+          "width is 1, as in Vivado.");
+ABSL_FLAG(int, configrate, 0,
+          "Master configuration clock rate in MHz, like Vivado's "
+          "BITSTREAM.CONFIG.CONFIGRATE: 3, 6, 9, 12, 16, 22, 26, 33, 40, 50 "
+          "or 66. 0 (the default) keeps the device default, 3 MHz.");
 
 static absl::Status ProcessFasmFeatures(
   const std::vector<fpga::FasmFeature> &features, fpga::PartDatabase &db,
@@ -270,6 +288,26 @@ int main(int argc, char *argv[]) {
     std::cerr << absl::ProgramUsageMessage() << '\n';
     return EXIT_FAILURE;
   }
+  // Check the bitstream options before the slow part, so that a typo fails
+  // at once.
+  fpga::xilinx::BitstreamOptions bitstream_options;
+  bitstream_options.spi_buswidth = absl::GetFlag(FLAGS_spi_buswidth);
+  bitstream_options.spi_32bit_addr = absl::GetFlag(FLAGS_spi_32bit_addr);
+  bitstream_options.configrate = absl::GetFlag(FLAGS_configrate);
+  const int spi_buswidth = bitstream_options.spi_buswidth;
+  if (spi_buswidth != 0 && spi_buswidth != 1 && spi_buswidth != 2 &&
+      spi_buswidth != 4) {
+    std::cerr << "--spi_buswidth must be 1, 2 or 4" << '\n';
+    return EXIT_FAILURE;
+  }
+  constexpr int kConfigRates[] = {0, 3, 6, 9, 12, 16, 22, 26, 33, 40, 50, 66};
+  if (std::find(std::begin(kConfigRates), std::end(kConfigRates),
+                bitstream_options.configrate) == std::end(kConfigRates)) {
+    std::cerr << "--configrate must be one of 3, 6, 9, 12, 16, 22, 26, 33, 40, "
+                 "50 or 66"
+              << '\n';
+    return EXIT_FAILURE;
+  }
   auto part_database_result =
     fpga::PartDatabase::Parse(prjxray_db_path.string(), part);
   if (!part_database_result.ok()) {
@@ -318,7 +356,8 @@ int main(int argc, char *argv[]) {
   }
   const auto bitstream_status =
     fpga::xilinx::BitStream<fpga::xilinx::Architecture::kXC7>::Encode<
-      fpga::Frames>(part_data, part, "fpga-source", frames, std::cout);
+      fpga::Frames>(part_data, part, "fpga-source", frames, std::cout,
+                    bitstream_options);
   if (!bitstream_status.ok()) {
     std::cerr << StatusToErrorMessage("could not generate bistream",
                                       bitstream_status)

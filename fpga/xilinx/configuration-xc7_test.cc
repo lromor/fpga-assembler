@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
@@ -347,6 +348,93 @@ TEST(XC7ConfigurationTest, CheckForPaddingFrames) {
   for (const auto &frame : test_config->frames()) {
     EXPECT_EQ(frame.second, frames.GetFrames().at(frame.first));
   }
+}
+
+TEST(XC7ConfigurationTest, SpiReadOptionsMatchVivado) {
+  std::optional<Part> test_part(
+    Part(0x1234, std::vector<FrameAddress>{static_cast<FrameAddress>(0)}));
+  const Configuration<kArch>::PacketData packet_data(101, 0);
+
+  // The BSPI values Vivado 2025.2 writes for BITSTREAM.CONFIG.SPI_BUSWIDTH 1,
+  // 2 and 4, without and with BITSTREAM.CONFIG.SPI_32BIT_ADDR YES.
+  const struct {
+    int bus_width;
+    bool address_32bit;
+    uint32_t bspi;
+  } cases[] = {
+    {1, false, 0x0000000B}, {2, false, 0x0000013B}, {4, false, 0x0000026B},
+    {1, true, 0x0000000C},  {2, true, 0x0000013C},  {4, true, 0x0000026C},
+  };
+  for (const auto &c : cases) {
+    ArchType::ConfigurationPackage plain;
+    Configuration<kArch>::CreateConfigurationPackage(plain, packet_data,
+                                                     test_part);
+    ArchType::ConfigurationPackage spi;
+    Configuration<kArch>::CreateConfigurationPackage(spi, packet_data,
+                                                     test_part);
+    ASSERT_TRUE(
+      Configuration<kArch>::AddSpiReadOptions(spi, c.bus_width, c.address_32bit)
+        .ok());
+
+    // The first packet stays, then BSPI, CMD BSPI_READ and a NOP, then the
+    // rest unchanged.
+    ASSERT_EQ(spi.size(), plain.size() + 3);
+    EXPECT_EQ(spi[0]->opcode(), plain[0]->opcode());
+    EXPECT_EQ(spi[1]->opcode(), ConfigurationPacket::Opcode::kWrite);
+    EXPECT_EQ(spi[1]->address(), ConfigurationRegister::kBSPI);
+    ASSERT_EQ(spi[1]->data().size(), 1u);
+    EXPECT_EQ(spi[1]->data()[0], c.bspi);
+    EXPECT_EQ(spi[2]->address(), ConfigurationRegister::kCMD);
+    ASSERT_EQ(spi[2]->data().size(), 1u);
+    EXPECT_EQ(spi[2]->data()[0], 0x12u);
+    EXPECT_EQ(spi[3]->opcode(), ConfigurationPacket::Opcode::kNOP);
+    for (size_t i = 1; i < plain.size(); i++) {
+      EXPECT_EQ(spi[i + 3]->address(), plain[i]->address());
+      EXPECT_EQ(spi[i + 3]->data(), plain[i]->data());
+    }
+  }
+  ArchType::ConfigurationPackage bad;
+  EXPECT_FALSE(Configuration<kArch>::AddSpiReadOptions(bad, 3, false).ok());
+}
+
+TEST(XC7ConfigurationTest, ConfigRateMatchesVivado) {
+  std::optional<Part> test_part(
+    Part(0x1234, std::vector<FrameAddress>{static_cast<FrameAddress>(0)}));
+  const Configuration<kArch>::PacketData packet_data(101, 0);
+
+  // The COR0 values Vivado 2025.2 writes for each BITSTREAM.CONFIG.CONFIGRATE;
+  // 3 MHz is also the default.
+  const std::pair<int, uint32_t> cor0[] = {
+    {3, 0x02003FE5},  {6, 0x02203FE5},  {9, 0x02023FE5},  {12, 0x02403FE5},
+    {16, 0x02223FE5}, {22, 0x02083FE5}, {26, 0x02243FE5}, {33, 0x02423FE5},
+    {40, 0x02163FE5}, {50, 0x022A3FE5}, {66, 0x02303FE5},
+  };
+  auto find_cor0 = [](const ArchType::ConfigurationPackage &packets) {
+    for (const auto &packet : packets) {
+      if (packet->address() == ConfigurationRegister::kCOR0) {
+        return packet->data()[0];
+      }
+    }
+    return 0u;
+  };
+  ArchType::ConfigurationPackage plain;
+  Configuration<kArch>::CreateConfigurationPackage(plain, packet_data,
+                                                   test_part);
+  EXPECT_EQ(find_cor0(plain), cor0[0].second);
+  for (const auto &c : cor0) {
+    ArchType::ConfigurationPackage packets;
+    Configuration<kArch>::CreateConfigurationPackage(packets, packet_data,
+                                                     test_part);
+    ASSERT_TRUE(Configuration<kArch>::SetConfigRate(packets, c.first).ok());
+    ASSERT_EQ(packets.size(), plain.size());
+    EXPECT_EQ(find_cor0(packets), c.second) << c.first << " MHz";
+  }
+  ArchType::ConfigurationPackage packets;
+  Configuration<kArch>::CreateConfigurationPackage(packets, packet_data,
+                                                   test_part);
+  EXPECT_FALSE(Configuration<kArch>::SetConfigRate(packets, 10).ok());
+  ArchType::ConfigurationPackage empty;
+  EXPECT_FALSE(Configuration<kArch>::SetConfigRate(empty, 33).ok());
 }
 }  // namespace
 }  // namespace xilinx
