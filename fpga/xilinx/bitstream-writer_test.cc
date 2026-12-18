@@ -306,6 +306,34 @@ TEST(BitstreamWriterTest, HeaderLengthOnSeekableStream) {
   EXPECT_GT(declared_length, 0u);
   EXPECT_EQ(declared_length, data.size() - data_pos);
 }
+
+// Vivado pads a bitstream for 32-bit SPI addresses with 0xFF bytes before the
+// bus width detection pattern; the header length counts them.
+TEST(BitstreamWriterTest, ExtraPaddingWords) {
+  std::vector<std::unique_ptr<ConfigurationPacket>> packets;
+  AddType1(packets);
+  AddType2(packets);
+  BitstreamWriter<kArch> writer(packets);
+  const std::vector<uint32_t> words(writer.begin(), writer.end());
+
+  NonSeekableBuffer buffer;
+  std::ostream out(&buffer);
+  EXPECT_EQ(
+    writer.writeBitstream(packets, "xc7a35tcsg324-1", "test", "test", out, 64),
+    0);
+
+  const std::string &data = buffer.data();
+  uint32_t declared_length = 0;
+  const size_t data_pos = ParseBitHeader(data, declared_length);
+  EXPECT_EQ(declared_length, (64 + words.size()) * sizeof(uint32_t));
+  ASSERT_EQ(declared_length, data.size() - data_pos);
+  for (size_t i = 0; i < 64; i++) {
+    EXPECT_EQ(ReadBigEndian(data, data_pos + 4 * i, 4), 0xFFFFFFFFu) << i;
+  }
+  for (size_t i = 0; i < words.size(); i++) {
+    EXPECT_EQ(ReadBigEndian(data, data_pos + 4 * (64 + i), 4), words[i]) << i;
+  }
+}
 }  // namespace
 }  // namespace xilinx
 }  // namespace fpga

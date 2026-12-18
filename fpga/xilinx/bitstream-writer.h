@@ -133,11 +133,14 @@ class BitstreamWriter {
 
   // Writes out the complete bitstream for Xilinx FPGA based on
   // the Configuration Package which holds the complete programming
-  // sequence.
+  // sequence. extra_padding_words adds that many 0xFFFFFFFF words before the
+  // bus width detection pattern; Vivado adds 64 of them (256 bytes) for
+  // BITSTREAM.CONFIG.SPI_32BIT_ADDR.
   int writeBitstream(const typename ArchType::ConfigurationPackage &packets,
                      const std::string &part_name,
                      const std::string &source_name,
-                     const std::string &generator_name, std::ostream &out);
+                     const std::string &generator_name, std::ostream &out,
+                     size_t extra_padding_words = 0);
   iterator begin();
   iterator end();
 
@@ -162,15 +165,18 @@ int BitstreamWriter<Arch>::writeBitstream(const ConfigurationPackage &packets,
                                           const std::string &part_name,
                                           const std::string &source_name,
                                           const std::string &generator_name,
-                                          std::ostream &out) {
+                                          std::ostream &out,
+                                          size_t extra_padding_words) {
   // The header holds the length of the configuration data. Compute it before
   // writing anything, because the output stream is not always seekable: it is
   // not when it is a pipe, and std::cout on macOS is not even when it is
   // redirected to a file. Patching the length in afterwards does not work then.
   BitstreamWriter<Arch> out_bitstream_writer(packets);
   constexpr int bytes_per_word = sizeof(typename FrameWords::value_type);
-  const auto num_words = static_cast<uint64_t>(
-    std::distance(out_bitstream_writer.begin(), out_bitstream_writer.end()));
+  const auto num_words =
+    static_cast<uint64_t>(
+      std::distance(out_bitstream_writer.begin(), out_bitstream_writer.end())) +
+    extra_padding_words;
   const uint64_t length_of_data = num_words * bytes_per_word;
   if (length_of_data > UINT32_MAX) {
     std::cerr << "Configuration data is too long for the bitstream header\n";
@@ -183,6 +189,11 @@ int BitstreamWriter<Arch>::writeBitstream(const ConfigurationPackage &packets,
   out.write(reinterpret_cast<const char *>(bit_header.data()),
             bit_header.size());
 
+  for (size_t word = 0; word < extra_padding_words; word++) {
+    for (int byte = 0; byte < bytes_per_word; byte++) {
+      out.put(static_cast<char>(0xFF));
+    }
+  }
   for (uint32_t word : out_bitstream_writer) {
     for (int byte = bytes_per_word - 1; byte >= 0; byte--) {
       out.put((word >> (byte * 8)) & 0xFF);

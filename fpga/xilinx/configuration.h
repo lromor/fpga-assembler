@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "absl/container/btree_map.h"
+#include "absl/status/status.h"
 #include "absl/types/span.h"
 #include "fpga/xilinx/arch-types.h"
 #include "fpga/xilinx/bit-ops.h"
@@ -54,6 +55,21 @@ class Configuration {
   static void CreateConfigurationPackage(ConfigurationPackage &out_packets,
                                          const PacketData &packet_data,
                                          std::optional<Part> &part);
+
+  // Adds the packets that tell the device how to read the rest of the
+  // bitstream from SPI flash: the bus width (1, 2 or 4) and whether the flash
+  // takes 32-bit addresses. This is what Vivado writes for
+  // BITSTREAM.CONFIG.SPI_BUSWIDTH and BITSTREAM.CONFIG.SPI_32BIT_ADDR: a write
+  // of the BSPI register and a BSPI_READ command right after the first packet.
+  // Call it after CreateConfigurationPackage. Only XC7 has it.
+  static absl::Status AddSpiReadOptions(ConfigurationPackage &out_packets,
+                                        int bus_width, bool address_32bit);
+
+  // Sets the master configuration clock rate in the COR0 write that
+  // CreateConfigurationPackage adds, like Vivado's BITSTREAM.CONFIG.CONFIGRATE.
+  // mhz must be one of the nominal rates Vivado accepts: 3, 6, 9, 12, 16, 22,
+  // 26, 33, 40, 50 or 66. Only XC7 has it.
+  static absl::Status SetConfigRate(ConfigurationPackage &out_packets, int mhz);
 
   // Returns the payload for a type 2 packet
   // which allows for bigger payload compared to type 1.
